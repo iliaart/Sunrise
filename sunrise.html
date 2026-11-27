@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sunrise — Rick &amp; Morty style</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05050f; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const TAU = Math.PI * 2;
+
+  let W = 0, H = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = canvas.clientWidth;
+    H = canvas.clientHeight;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+
+  // ---------- helpers ----------
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = t => t * t * (3 - 2 * t);
+
+  function hash(n) {
+    const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  }
+
+  function mix(c1, c2, t) {
+    return [
+      Math.round(lerp(c1[0], c2[0], t)),
+      Math.round(lerp(c1[1], c2[1], t)),
+      Math.round(lerp(c1[2], c2[2], t))
+    ];
+  }
+  const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+  // ---------- palette ----------
+  const NIGHT = [[5, 5, 18], [16, 10, 40], [32, 16, 64], [48, 24, 86]];
+  const DAWN  = [[16, 22, 64], [74, 32, 120], [214, 64, 110], [255, 166, 77]];
+  const SKY_STOPS = [0, 0.38, 0.72, 1];
+
+  // ---------- stars ----------
+  const stars = [];
+  for (let i = 0; i < 120; i++) {
+    stars.push({
+      x: hash(i * 3.17 + 1.3),
+      y: hash(i * 7.71 + 5.2) * 0.62,
+      r: 0.6 + hash(i * 2.31 + 9.4) * 1.7,
+      ph: hash(i * 5.93 + 3.7) * TAU,
+      sp: 0.7 + hash(i * 4.41 + 2.1) * 1.6
+    });
+  }
+
+  // ---------- mountain ridges (x, y as fractions of W / H) ----------
+  const FAR = [
+    [0, .74], [.07, .66], [.13, .70], [.21, .60], [.29, .68], [.37, .58],
+    [.45, .66], [.53, .69], [.61, .59], [.69, .67], [.77, .57], [.85, .66],
+    [.93, .61], [1, .70]
+  ];
+  const MID = [
+    [0, .84], [.09, .74], [.18, .78], [.27, .66], [.36, .76], [.45, .70],
+    [.55, .75], [.64, .64], [.73, .74], [.82, .67], [.91, .77], [1, .83]
+  ];
+  const NEAR = [
+    [0, .97], [.10, .90], [.19, .94], [.29, .86], [.38, .92], [.48, .88],
+    [.58, .93], [.68, .85], [.78, .91], [.88, .87], [1, .96]
+  ];
+
+  function ridgePath(pts, seed, jitter) {
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const jx = (hash(i * 1.31 + seed) * 2 - 1) * jitter + Math.sin(time * 1.9 + i + seed) * jitter * 0.6;
+      const jy = (hash(i * 2.73 + seed + 7.1) * 2 - 1) * jitter + Math.cos(time * 1.5 + i * 1.4 + seed) * jitter * 0.6;
+      const x = p[0] * W + jx;
+      const y = p[1] * H + jy;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+  }
+
+  function drawRidge(pts, seed, fill, stroke, lw, rim) {
+    const jitter = Math.max(1, Math.min(W, H) * 0.0022);
+
+    // body
+    ridgePath(pts, seed, jitter);
+    ctx.lineTo(W + 40, H + 40);
+    ctx.lineTo(-40, H + 40);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lw;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // green portal-ish rim light on the crest
+    if (rim) {
+      ridgePath(pts, seed, jitter);
+      ctx.strokeStyle = rim;
+      ctx.lineWidth = Math.max(1.5, lw * 0.7);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+  }
+
+  // ---------- blob (hand-drawn circle) ----------
+  function blob(cx, cy, r, seed, wob) {
+    const N = 56;
+    ctx.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * TAU;
+      const rr = r * (1 + wob * Math.sin(a * 3 + time * 1.3 + seed)
+                        + wob * 0.6 * Math.sin(a * 5 - time * 1.05 + seed * 2));
+      const x = cx + Math.cos(a) * rr;
+      const y = cy + Math.sin(a) * rr;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  // ---------- timeline ----------
+  const RISE = 3000;      // the 3 seconds of animation
+  const HOLD = 1200;      // pause on the final frame
+  const CYCLE = RISE + HOLD;
+  const t0 = performance.now();
+  let time = 0;
+
+  function frame(now) {
+    time = (now - t0) / 1000;
+
+    const local = (now - t0) % CYCLE;
+    const p = clamp(local / RISE, 0, 1);
+    const e = 1 - Math.pow(1 - p, 2.2);          // sun easing
+    const skyP = smooth(p);
+    const rise = clamp(p * 1.15, 0, 1);
+
+    // ---------- sky ----------
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    for (let i = 0; i < SKY_STOPS.length; i++) {
+      sky.addColorStop(SKY_STOPS[i], rgba(mix(NIGHT[i], DAWN[i], skyP), 1));
+    }
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
+
+    const S = Math.min(W, H);
+    const sunX = W * 0.5 + Math.sin(time * 0.35) * W * 0.006;
+    const sunY = H * (1.06 - 0.56 * e);
+    const R = Math.min(W * 0.20, H * 0.13);
+
+    // ---------- stars ----------
+    const starFade = Math.pow(1 - skyP, 1.4);
+    for (let i = 0; i < stars.length; i++) {
+      const s = stars[i];
+      const tw = 0.45 + 0.55 * Math.abs(Math.sin(time * s.sp + s.ph));
+      const a = starFade * tw;
+      if (a <= 0.01) continue;
+      const x = s.x * W;
+      const y = s.y * H;
+      ctx.fillStyle = `rgba(255,248,220,${a})`;
+      ctx.beginPath();
+      ctx.arc(x, y, s.r, 0, TAU);
+      ctx.fill();
+      if (s.r > 1.6) {
+        ctx.strokeStyle = `rgba(255,248,220,${a * 0.5})`;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(x - s.r * 2.4, y); ctx.lineTo(x + s.r * 2.4, y);
+        ctx.moveTo(x, y - s.r * 2.4); ctx.lineTo(x, y + s.r * 2.4);
+        ctx.stroke();
+      }
+    }
+
+    // ---------- horizon haze ----------
+    const hz = ctx.createLinearGradient(0, H * 0.58, 0, H * 0.84);
+    hz.addColorStop(0, 'rgba(255,140,70,0)');
+    hz.addColorStop(1, `rgba(255,140,70,${0.28 * rise})`);
+    ctx.fillStyle = hz;
+    ctx.fillRect(0, H * 0.58, W, H * 0.26);
+
+    // ---------- sun glow ----------
+    const glowR = R * 4.2;
+    const glow = ctx.createRadialGradient(sunX, sunY, R * 0.5, sunX, sunY, glowR);
+    glow.addColorStop(0, `rgba(255,200,110,${0.50 * rise})`);
+    glow.addColorStop(0.45, `rgba(255,140,60,${0.20 * rise})`);
+    glow.addColorStop(1, 'rgba(255,120,40,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, glowR, 0, TAU);
+    ctx.fill();
+
+    // ---------- rays ----------
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * TAU + time * 0.22;
+      const len = R * (0.32 + 0.16 * Math.sin(time * 2 + i * 1.7));
+      const r1 = R * 1.34;
+      const r2 = r1 + len;
+      ctx.beginPath();
+      ctx.moveTo(sunX + Math.cos(a) * r1, sunY + Math.sin(a) * r1);
+      ctx.lineTo(sunX + Math.cos(a) * r2, sunY + Math.sin(a) * r2);
+      ctx.strokeStyle = `rgba(255,196,90,${0.55 * rise})`;
+      ctx.lineWidth = R * 0.085;
+      ctx.stroke();
+    }
+
+    // ---------- portal ring ----------
+    ctx.save();
+    ctx.translate(sunX, sunY);
+    ctx.strokeStyle = `rgba(151,206,76,${0.38 * rise})`;
+    ctx.lineWidth = Math.max(1.5, R * 0.045);
+    for (let k = 0; k < 2; k++) {
+      const a0 = time * 0.55 + k * Math.PI;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 1.24, a0, a0 + Math.PI * 0.72);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // ---------- sun body ----------
+    blob(sunX, sunY, R, 1.7, 0.012);
+    const body = ctx.createRadialGradient(
+      sunX - R * 0.32, sunY - R * 0.38, R * 0.12,
+      sunX, sunY, R * 1.05
+    );
+    body.addColorStop(0, '#fff6c2');
+    body.addColorStop(0.5, '#ffd166');
+    body.addColorStop(1, '#ff9f1c');
+    ctx.fillStyle = body;
+    ctx.fill();
+    ctx.strokeStyle = '#2a1638';
+    ctx.lineWidth = Math.max(2.5, R * 0.055);
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // ---------- face ----------
+    const eyeDX = R * 0.34;
+    const eyeY = sunY + R * 0.02;
+    const eyeR = R * 0.17;
+    const blinkT = (time + 0.6) % 3.4;
+    const blinking = blinkT > 3.22;
+
+    for (let s = -1; s <= 1; s += 2) {
+      const ex = sunX + s * eyeDX;
+      if (blinking) {
+        ctx.beginPath();
+        ctx.moveTo(ex - eyeR * 0.95, eyeY);
+        ctx.quadraticCurveTo(ex, eyeY + eyeR * 0.55, ex + eyeR * 0.95, eyeY);
+        ctx.strokeStyle = '#2a1638';
+        ctx.lineWidth = Math.max(2, R * 0.045);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.ellipse(ex, eyeY, eyeR * 0.85, eyeR, 0, 0, TAU);
+        ctx.fillStyle = '#fff8e7';
+        ctx.fill();
+        ctx.strokeStyle = '#2a1638';
+        ctx.lineWidth = Math.max(1.6, R * 0.035);
+        ctx.stroke();
+
+        const px = ex + Math.sin(time * 0.8 + s) * R * 0.05;
+        const py = eyeY + Math.cos(time * 0.65) * R * 0.045;
+        ctx.beginPath();
+        ctx.arc(px, py, eyeR * 0.42, 0, TAU);
+        ctx.fillStyle = '#221a2e';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(px - eyeR * 0.14, py - eyeR * 0.16, eyeR * 0.13, 0, TAU);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
+    }
+
+    ctx.beginPath();
+    ctx.arc(sunX, sunY + R * 0.24, R * 0.30, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.strokeStyle = '#2a1638';
+    ctx.lineWidth = Math.max(2, R * 0.045);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // ---------- mountains ----------
+    drawRidge(FAR, 3.1, '#4b3a86', '#1b1236', 2.5, null);
+    drawRidge(MID, 7.7, '#33265f', '#150e2e', 2.8, null);
+    drawRidge(NEAR, 12.3, '#1a1233', '#0a0718', 3.2, 'rgba(151,206,76,0.45)');
+
+    // ---------- vignette ----------
+    const vg = ctx.createRadialGradient(W * 0.5, H * 0.55, S * 0.25, W * 0.5, H * 0.55, S * 0.95);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(4,3,12,0.55)');
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+
+    // ---------- loop fade ----------
+    let fade = 1;
+    if (local > RISE) {
+      const h = (local - RISE) / HOLD;
+      if (h > 0.72) fade = 1 - (h - 0.72) / 0.28;
+    }
+    fade *= clamp(p / 0.06, 0, 1);
+    if (fade < 1) {
+      ctx.fillStyle = `rgba(3,3,10,${1 - fade})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

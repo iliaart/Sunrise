@@ -1,0 +1,12 @@
+# служебные каталоги окружения
+.cache/
+.config/
+.local/
+.ssh/
+.termux/
+.hushlogin
+
+# временные файлы
+*.tmp
+*.log
+.DS_Store
